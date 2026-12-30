@@ -29,3 +29,26 @@ The coordinator handles concurrent RPC requests (`net/http`) and a background ti
 - **Straggler/crash recovery:** A background goroutine polls every 100 ms and requeues any task that runs longer than 10 seconds.
 - **Late completion protection:** Completed RPCs whose `WorkerID` no longer matches the task's currently assigned worker are ignored.
 - **Atomic file writes:** Workers write to temporary files (`os.CreateTemp`) and atomically rename them (`os.Rename`) so crashes never leave partial output files.
+
+## Lab 2: Raft Consensus
+An implementation of the Raft consensus protocol (`src/raft/raft.go`) covering leader election, log replication, persistence, and log compaction via snapshots.
+
+### Leader Election (2A)
+- **Roles & timeouts:** Servers operate as `FOLLOWER`, `CANDIDATE`, or `LEADER` with randomized election timeouts (`500–800 ms`) and a `100 ms` heartbeat interval.
+- **Concurrent voting:** When an election timeout fires, a candidate increments its term and sends concurrent `RequestVote` RPCs coordinated with `context.WithCancel` and `sync.WaitGroup`. The remaining requests are cancelled once the election concludes.
+- **Up-to-date check:** Voters grant at most one vote per term and reject candidates whose log is less up-to-date. Candidate who has smaller `LastLogTerm` and `LastLogIndex` is less up-to-date.
+
+### Log Replication and Commits (2B)
+- **Batched replication:** Leaders append commands via `Start()` and replicate log entries in batches by `AppendEntries`. Late RPC replies are ignored after term or role changes.
+- **Fast backtracking:** When logs mismatch,`AppendEntries` replies include `ConflictMeta` (`Term`, `Index`, `Length`) so leaders can jump `nextIndex` backward quickly instead of decreasing one entry at a time.
+- **Commit & apply:** Leaders advance `commitIndex` for current-term entries which are replicated on a majority. Newly committed entries are copied out and delivered in order over `applyCh`.
+
+### Persistence (2C)
+- Uses `labgob` to encode and restore `CurrentTerm`, `VoteFor`, `Logs`, `LastIncludedIndex`, and `LastIncludedTerm` across restarts.
+- Persists state on term changes, votes, new log appends, and step-downs.
+
+### Log Compaction & Snapshots (2D)
+- **Logical indexing:** Maintains a dummy entry at `Logs[0]` and maps logical log indices using `LastIncludedIndex` as an offset.
+- **`Snapshot`:** Discards entries up through the snapshot index, saves remaining entries in the new slice, and atomically saves Raft state and snapshot data with `SaveStateAndSnapshot`.
+- **`InstallSnapshot`:** When a follower lags behind `LastIncludedIndex`, the leader sends a snapshot directly instead of `AppendEntries`, and the follower restores state and forwards the snapshot on `applyCh`.
+- **Restart recovery:** On startup `Make`, servers reload persisted state and replay any existing snapshot to `applyCh`.
