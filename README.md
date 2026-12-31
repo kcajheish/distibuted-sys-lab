@@ -1,4 +1,4 @@
-Distributed Key Value Store
+# Distributed Key Value Store
 - Labs are from 6.824 MIT OCW.
 - Architecutre
 ![Architecture](6.824.png)
@@ -52,3 +52,20 @@ An implementation of the Raft consensus protocol (`src/raft/raft.go`) covering l
 - **`Snapshot`:** Discards entries up through the snapshot index, saves remaining entries in the new slice, and atomically saves Raft state and snapshot data with `SaveStateAndSnapshot`.
 - **`InstallSnapshot`:** When a follower lags behind `LastIncludedIndex`, the leader sends a snapshot directly instead of `AppendEntries`, and the follower restores state and forwards the snapshot on `applyCh`.
 - **Restart recovery:** On startup `Make`, servers reload persisted state and replay any existing snapshot to `applyCh`.
+
+## Lab 3: Fault-Tolerant Key/Value Service
+
+A linearizable key/value store (`src/kvraft/`) supports `Get`, `Put`, and `Append` operations with deduplication, change of the leader, and snapshot.
+
+### Key/Value Service Without Snapshots (3A)
+- **Client (`Clerk` in `src/kvraft/client.go`):** Assigns each request a unique `ID` and the client's `ClientID`, remembers `lastLeader` to reduce round trips, and retries across servers on `ErrWrongLeader` or dropped RPCs (sleeping `100 ms` between full rounds).
+- **Server (`KVServer` in `src/kvraft/server.go`):** Raft starts client operations via `rf.Start(op)`, records a wait channel (`WaitFor`) for each client, and blocks until the background `process()` applies the committed entry from `applyCh`.
+- **Deduplication:** Tracks the latest applied request ID per client (`LastReqID`) and caches replies so retried `Put`/`Append` requests execute at most once.
+- **detection of Leader Change:** Tracks `cmdToOp[index] = Op` to detect an event where a new leader overwrites a log index  and return `CmdOverrideByNewLeaderError`. Runs a `300 ms` term watcher that sends `NewTermError` so waiting clients promptly retry against the new leader.
+- **Raft optimizations (`src/raft/raft.go`):** Added `500 ms` RPC timeouts (`waitUntilTimeout`), immediate log replication when idle (`fire` channel), larger batch/log sizes (`BATCH_SIZE = 200`, `MAX_LOGS = 1000`), persisting only when state actually changes, a `become()` helper, and pointer-based RPC calls.
+
+### Key/Value Service With Snapshots (3B)
+- **Snapshot persistence & recovery:** Groups durable KV state (`Store`, `LastReqID`, `LastSnapshotIndex`, `LastCmdIndex`) into a `Persistent` struct which is encoded with `labgob`. On startup, restores the state from `persister.ReadSnapshot()`.
+- **Automatic compaction:** A background goroutine checks for every `60 ms` and create snapshot by calling `rf.Snapshot(LastCmdIndex, data)` whenever `persister.RaftStateSize() > maxraftstate`.
+- **Cache & state cleanup:** Cache & state cleanup: Frees old cached replies using the client's LastReqID, removes finished cmdToOp entries, and skips out-of-order applyCh messages.
+- **Thread-safe snapshot** Added locking and duplicate-index checks to rf.Snapshot(), and encoded/decoded Persistent and SnapshotMeta structs directly.
