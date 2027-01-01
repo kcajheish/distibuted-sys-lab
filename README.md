@@ -69,3 +69,12 @@ A linearizable key/value store (`src/kvraft/`) supports `Get`, `Put`, and `Appen
 - **Automatic compaction:** A background goroutine checks for every `60 ms` and create snapshot by calling `rf.Snapshot(LastCmdIndex, data)` whenever `persister.RaftStateSize() > maxraftstate`.
 - **Cache & state cleanup:** Cache & state cleanup: Frees old cached replies using the client's LastReqID, removes finished cmdToOp entries, and skips out-of-order applyCh messages.
 - **Thread-safe snapshot** Added locking and duplicate-index checks to rf.Snapshot(), and encoded/decoded Persistent and SnapshotMeta structs directly.
+
+## Lab 4A: Shard Controller
+
+A shard control service (`src/shardctrler/`) that manages numbered configurations which map `NShards` shards to replica groups.
+
+- **Operations:** Supports `Join`, `Leave`, `Move`, and `Query` RPCs. The `Clerk` attaches `(ClientID, ReqID)` to a request, remembers `lastLeader`, and retries across servers (`100 ms` sleep between rounds).
+- **Fault tolerance:** Reuses Lab 3's pattern — handlers submit ops via `rf.Start()` and wait on a per-client channel while `process()`/`apply()` execute committed entries in order, deduplicate by checking `LastReq` and replies from cache, and wake up stale waiters when index is overwritten or term changes.
+- **Deterministic rebalancing:** `rebalance()` sorts groups by `shard, count, gid` for deterministic order, gives unassigned shards to the least-loaded groups, and shifts shards until counts differ by at most 1.
+- **Raft tweak:** Updates `lastApplied` after sending entries to `applyCh` instead of before.
